@@ -33,6 +33,7 @@
   var ICON = {
     close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
     speak: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg>',
+    mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>',
     search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     flame: '<svg viewBox="0 0 24 24"><path d="M12 2c1 3.5 5 5.5 5 10.5a5 5 0 0 1-10 0c0-1.6.6-2.9 1.4-4 .3 1.3.9 2 1.6 2.4C9.6 8 10.4 4.6 12 2z"/></svg>'
   };
@@ -67,11 +68,15 @@
 
   // ---------- 朗读 ----------
   var voices = [];
+  var activeAudio = null;
   function loadVoices() { if ('speechSynthesis' in window) voices = window.speechSynthesis.getVoices() || []; }
   if ('speechSynthesis' in window) { loadVoices(); window.speechSynthesis.onvoiceschanged = loadVoices; }
-  function speak(text) {
+  function stopAudio() {
+    if (activeAudio) { try { activeAudio.pause(); } catch (e) {} activeAudio = null; }
+  }
+  function speakSynth(text) {
     if (!text) return;
-    if (!('speechSynthesis' in window)) { toast('当前浏览器不支持朗读'); return; }
+    if (!('speechSynthesis' in window)) { toast('当前浏览器不支持朗读，请用 Chrome、Edge 或 Safari 打开'); return; }
     try {
       window.speechSynthesis.cancel();
       var u = new SpeechSynthesisUtterance(text);
@@ -83,6 +88,258 @@
       window.speechSynthesis.speak(u);
     } catch (e) { toast('朗读失败'); }
   }
+  // 手机内置浏览器常常没有日语系统语音，单词改用有道的词典发音兜底。
+  function cleanRead(s) {
+    return String(s || '').replace(/[（(].*?[)）]/g, '').replace(/[～〜~]/g, '').replace(/\s+/g, '').split(/[／/]/)[0].trim();
+  }
+  function playAudioUrls(urls, onFail) {
+    var i = 0;
+    function next() {
+      if (i >= urls.length) { if (onFail) onFail(); return; }
+      var a = new Audio();
+      var done = false;
+      function advance() { if (done) return; done = true; if (activeAudio === a) activeAudio = null; next(); }
+      a.onerror = advance;
+      a.onended = function () { if (activeAudio === a) activeAudio = null; };
+      activeAudio = a;
+      a.src = urls[i++];
+      var p;
+      try { p = a.play(); } catch (e) { advance(); return; }
+      if (p && p.catch) p.catch(function () { advance(); });
+    }
+    next();
+  }
+  function speakWord(k, r) {
+    if (!k) return;
+    stopAudio();
+    if ('speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) {} }
+    var cands = [];
+    var fromR = cleanRead(r), fromK = cleanRead(k);
+    if (fromR) cands.push(fromR);
+    if (fromK && cands.indexOf(fromK) < 0) cands.push(fromK);
+    if (!cands.length || navigator.onLine === false) { speakSynth(k); return; }
+    var urls = cands.map(function (c) { return 'https://dict.youdao.com/dictvoice?audio=' + encodeURIComponent(c) + '&le=jap'; });
+    playAudioUrls(urls, function () { speakSynth(k); });
+  }
+  function speak(text) {
+    if (!text) return;
+    stopAudio();
+    speakSynth(text);
+  }
+
+  // ---------- 跟读打分（讯飞 Suntone 日语，经 Cloudflare Pages 中转） ----------
+  var SCORE_API = 'https://n2-read-score-api.pages.dev';
+  var PASS_SCORE = 85;
+  var readRec = null;
+  var readBusy = false;
+
+  function readCandidates(w) {
+    var raw = String((w && (w.r || w.k)) || '').replace(/[（(].*?[)）]/g, '').replace(/[～〜~]/g, '');
+    var parts = raw.split(/[／/]/), out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var s = parts[i].replace(/\s+/g, '').trim();
+      if (s && out.indexOf(s) < 0) out.push(s);
+    }
+    if (!out.length && w && w.k) out.push(String(w.k).replace(/\s+/g, ''));
+    return out.slice(0, 2);
+  }
+  function readStatusHTML(id) {
+    var rs = Store.readScore(id);
+    if (!rs) return '点按钮读单词，85 分合格';
+    return '最好 ' + rs.best + ' 分 · ' + (rs.pass ? '<b class="pass">合格</b>' : '未合格') + ' · 已读 ' + rs.tries + ' 次';
+  }
+  function syncReadStatus(html, cls) {
+    var el = $('#read-status');
+    if (el) { el.innerHTML = html; el.className = 'read-status' + (cls ? ' ' + cls : ''); }
+  }
+  function setReadMode(mode) {
+    var b = $('#read-btn');
+    if (!b) return;
+    if (mode === 'recording') {
+      b.className = 'btn ghost read-btn recording';
+      b.disabled = false;
+      b.innerHTML = '<span class="rec-dot"></span><span>再点一次结束</span>';
+    } else if (mode === 'busy') {
+      b.className = 'btn ghost read-btn';
+      b.disabled = true;
+      b.innerHTML = '<span>评分中…</span>';
+    } else {
+      b.className = 'btn ghost read-btn';
+      b.disabled = false;
+      b.innerHTML = ICON.mic + '<span>跟读打分</span>';
+    }
+  }
+  function cancelReading() {
+    var rec = readRec;
+    if (!rec) return;
+    readRec = null;
+    clearTimeout(rec.timer);
+    try {
+      rec.proc.onaudioprocess = null;
+      rec.proc.disconnect(); rec.source.disconnect(); rec.mute.disconnect();
+    } catch (e) {}
+    try { rec.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    try { rec.ctx.close(); } catch (e) {}
+    setReadMode('normal');
+  }
+  function downsample16k(buf, from) {
+    if (from === 16000) return buf;
+    var ratio = from / 16000;
+    var len = Math.max(1, Math.round(buf.length / ratio));
+    var out = new Float32Array(len);
+    for (var i = 0; i < len; i++) {
+      var a = Math.floor(i * ratio), b = Math.min(buf.length, Math.floor((i + 1) * ratio));
+      var sum = 0, n = 0;
+      for (var j = a; j < b; j++) { sum += buf[j]; n++; }
+      out[i] = n ? sum / n : 0;
+    }
+    return out;
+  }
+  function encodeMp3(pcm) {
+    var L = window.lamejs;
+    if (!L) throw new Error('语音编码组件未加载，请刷新页面');
+    var i16 = new Int16Array(pcm.length);
+    for (var i = 0; i < pcm.length; i++) {
+      var s = Math.max(-1, Math.min(1, pcm[i]));
+      i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    var enc = new L.Mp3Encoder(1, 16000, 32);
+    var chunks = [], total = 0;
+    for (var p = 0; p < i16.length; p += 1152) {
+      var b = enc.encodeBuffer(i16.subarray(p, p + 1152));
+      if (b.length) chunks.push(new Uint8Array(b));
+    }
+    var tail = enc.flush();
+    if (tail.length) chunks.push(new Uint8Array(tail));
+    for (var k = 0; k < chunks.length; k++) total += chunks[k].length;
+    var out = new Uint8Array(total), off = 0;
+    for (var m = 0; m < chunks.length; m++) { out.set(chunks[m], off); off += chunks[m].length; }
+    return out;
+  }
+  function u8ToBase64(u8) {
+    var s = '';
+    for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  async function postScore(text, b64) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var tm = ctl ? setTimeout(function () { ctl.abort(); }, 22000) : null;
+    try {
+      var r = await fetch(SCORE_API + '/score', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text, audio: b64 }),
+        signal: ctl ? ctl.signal : undefined
+      });
+      var j = null;
+      try { j = await r.json(); } catch (e) {}
+      if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('评分服务错误 ' + r.status));
+      return j;
+    } finally { if (tm) clearTimeout(tm); }
+  }
+  async function scoreRecording(w, mp3) {
+    try {
+      var cands = readCandidates(w);
+      if (!cands.length) throw new Error('这个词没有可用的读音');
+      var b64 = u8ToBase64(mp3);
+      var best = -1;
+      for (var i = 0; i < cands.length; i++) {
+        var data = await postScore(cands[i], b64);
+        var s = Math.round(Number(data.score) || 0);
+        if (s > best) best = s;
+        if (best >= PASS_SCORE) break;
+      }
+      var cur = Store.setReadScore(w.id, best);
+      var passed = best >= PASS_SCORE;
+      if (session && session.ids[session.idx] === w.id) {
+        syncReadStatus('本次 ' + best + ' 分 · ' + (passed ? '<b class="pass">合格</b>' : '<b class="fail">未合格</b>') + '　最好 ' + cur.best + ' 分', passed ? 'pass' : 'fail');
+        setReadMode('normal');
+        toast(passed ? '跟读合格：' + best + ' 分' : '本次 ' + best + ' 分，85 分合格，再来一次');
+      } else {
+        setReadMode('normal');
+      }
+    } catch (err) {
+      var msg = (err && err.message) || '网络错误';
+      if (err && err.name === 'AbortError') msg = '请求超时，请重试';
+      if (session && session.ids[session.idx] && readBusy) {
+        syncReadStatus('评分失败：' + esc(msg), 'bad');
+        setReadMode('normal');
+      }
+      toast('评分没成功：' + msg);
+    } finally {
+      readBusy = false;
+    }
+  }
+  function stopReading() {
+    var rec = readRec;
+    if (!rec) return;
+    readRec = null;
+    clearTimeout(rec.timer);
+    try {
+      rec.proc.onaudioprocess = null;
+      rec.proc.disconnect(); rec.source.disconnect(); rec.mute.disconnect();
+    } catch (e) {}
+    try { rec.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    try { rec.ctx.close(); } catch (e) {}
+    var total = 0, i;
+    for (i = 0; i < rec.chunks.length; i++) total += rec.chunks[i].length;
+    if (total < rec.rate * 0.35) {
+      setReadMode('normal');
+      syncReadStatus('没录到声音，再点一次重读', 'bad');
+      toast('没录到声音，请重读');
+      return;
+    }
+    var all = new Float32Array(total), off = 0;
+    for (i = 0; i < rec.chunks.length; i++) { all.set(rec.chunks[i], off); off += rec.chunks[i].length; }
+    var mp3;
+    try { mp3 = encodeMp3(downsample16k(all, rec.rate)); } catch (e) {
+      setReadMode('normal');
+      syncReadStatus('录音编码失败：' + esc(e.message || e), 'bad');
+      return;
+    }
+    readBusy = true;
+    setReadMode('busy');
+    syncReadStatus('评分中… 请稍等', 'busy');
+    scoreRecording(rec.w, mp3);
+  }
+  async function startReading() {
+    if (readBusy) return;
+    if (readRec) { stopReading(); return; }
+    var w = currentWord();
+    if (!w) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      var um = '这个浏览器不支持麦克风，请用 Chrome、Edge 或 Safari 打开';
+      syncReadStatus(um, 'bad'); toast(um); return;
+    }
+    if (!window.lamejs) {
+      var lm = '语音组件未加载，请联网后刷新页面';
+      syncReadStatus(lm, 'bad'); toast(lm); return;
+    }
+    try {
+      var stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ctx = new AC();
+      if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
+      var source = ctx.createMediaStreamSource(stream);
+      var proc = ctx.createScriptProcessor(4096, 1, 1);
+      var chunks = [];
+      proc.onaudioprocess = function (ev) { chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+      var mute = ctx.createGain(); mute.gain.value = 0;
+      source.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+      var rec = { w: w, stream: stream, ctx: ctx, source: source, proc: proc, mute: mute, chunks: chunks, rate: ctx.sampleRate, timer: null };
+      readRec = rec;
+      rec.timer = setTimeout(function () { if (readRec === rec) stopReading(); }, 6000);
+      setReadMode('recording');
+      syncReadStatus('正在录音… 请朗读「' + esc(w.k) + '」', 'rec');
+    } catch (err) {
+      readRec = null;
+      setReadMode('normal');
+      var em = (err && err.name === 'NotAllowedError') ? '需要允许麦克风权限才能跟读' : ('无法打开麦克风：' + ((err && err.message) || '请用系统浏览器打开'));
+      syncReadStatus(em, 'bad');
+      toast(em);
+    }
+  }
+  function toggleReading() { if (readBusy) return; if (readRec) stopReading(); else startReading(); }
 
   // ---------- 路由 ----------
   function parseHash() {
@@ -100,6 +357,7 @@
   }
   function currentRoute() { return parseHash().name; }
   function render() {
+    if (readRec) cancelReading();
     var r = parseHash();
     var v = (routes[r.name] || routes.home)();
     app.innerHTML = v.render(r.params);
@@ -218,6 +476,10 @@
           '</div>' +
         '</div>' +
       '</div>' +
+      '<div class="read-row">' +
+        '<button class="btn ghost read-btn" id="read-btn" data-act="read" aria-label="跟读打分">' + ICON.mic + '<span>跟读打分</span></button>' +
+        '<div class="read-status" id="read-status">' + readStatusHTML(id) + '</div>' +
+      '</div>' +
       '<div class="rate" id="rate">' +
         '<button class="rate-btn r0" data-rate="0"><b>不会</b><span>' + intervalLabel(id, 0) + '</span></button>' +
         '<button class="rate-btn r1" data-rate="1"><b>模糊</b><span>' + intervalLabel(id, 1) + '</span></button>' +
@@ -248,7 +510,7 @@
     if (fc) fc.classList.toggle('flipped', session.flipped);
     var rate = $('#rate');
     if (rate) rate.classList.toggle('ready', session.flipped);
-    if (session.flipped && Store.settings().autoSpeak) { var w = currentWord(); if (w) speak(w.k); }
+    if (session.flipped && Store.settings().autoSpeak) { var w = currentWord(); if (w) speakWord(w.k, w.r); }
   }
 
   function rateCard(r) {
@@ -278,8 +540,9 @@
       bind: function () {
         on('[data-act="exit"]', function () { go('home'); });
         on('[data-act="flip"]', function () { flipCard(); });
-        on('[data-act="speak"]', function (e) { e.stopPropagation(); var w = currentWord(); if (w) speak(w.k); });
+        on('[data-act="speak"]', function (e) { e.stopPropagation(); var w = currentWord(); if (w) speakWord(w.k, w.r); });
         on('[data-act="speak-ex"]', function (e) { e.stopPropagation(); var w = currentWord(); if (w) speak(w.e); });
+        on('[data-act="read"]', function (e) { e.stopPropagation(); toggleReading(); });
         on('[data-rate]', function (e, el) { rateCard(parseInt(el.getAttribute('data-rate'), 10)); });
         on('[data-act="more"]', function () { session = buildSession(true); render(); });
         on('[data-act="wrong-quiz"]', function () { quiz = null; quizSetup.type = 'k2m'; quizSetup.scope = 'wrong'; go('quiz'); });
@@ -553,7 +816,7 @@
             '<button class="btn ghost block" data-act="home">回首页</button></div>';
         }
         var rows = list.map(function (w) {
-          return '<div class="wrow"><button class="wrow-main" data-speak="' + esc(w.k) + '">' + ICON.speak +
+          return '<div class="wrow"><button class="wrow-main" data-speak="' + esc(w.k) + '" data-reading="' + esc(w.r) + '">' + ICON.speak +
             '<div><div class="wrow-k jp">' + esc(w.k) + '<small>' + esc(w.r) + '</small></div>' +
             '<div class="wrow-m">' + esc(w.m) + '</div></div></button>' +
             '<div class="wrow-side"><span class="wcount">错 ' + w.n + ' 次</span>' +
@@ -568,7 +831,7 @@
         on('[data-act="home"]', function () { go('home'); });
         on('[data-act="wquiz"]', function () { quiz = null; quizSetup.type = 'k2m'; quizSetup.scope = 'wrong'; go('quiz'); });
         on('[data-act="wclear"]', function () { Store.clearWrong(); toast('错题本已清空'); render(); });
-        on('[data-speak]', function (e, el) { speak(el.getAttribute('data-speak')); });
+        on('[data-speak]', function (e, el) { speakWord(el.getAttribute('data-speak'), el.getAttribute('data-reading')); });
         on('[data-rm]', function (e, el) { Store.removeWrong(el.getAttribute('data-rm')); render(); });
       }
     };
@@ -818,6 +1081,10 @@
         var seen = {}, dups = [];
         words.forEach(function (w) { var key = w.k + '|' + w.r + '|' + w.m; if (seen[key]) dups.push(w.k); seen[key] = 1; });
         ok('no duplicate words', dups.length === 0, dups.join(','));
+        var rs1 = Store.setReadScore(words[0].id, 84);
+        ok('read score below 85 not pass', rs1.pass === false && rs1.best === 84);
+        var rs2 = Store.setReadScore(words[0].id, 91);
+        ok('read score keeps best and passes at 85', rs2.best === 91 && rs2.pass === true && rs2.tries === 2);
         var gs = Store.grammar();
         ok('grammar loaded', gs.length >= 40, gs.length + ' items');
         var badG = gs.filter(function (g) { return !g.g || !g.c || !g.m || !g.e || !g.z; });
@@ -857,6 +1124,7 @@
         var json = Store.exportJSON();
         Store.importJSON(json);
         ok('backup roundtrip', Store.words().length === words.length + 2 && Store.wrongList().length === 0);
+        ok('read score survives backup', Store.readScore(words[0].id).best === 91);
 
         var q = buildQuiz('k2m', 'all', 10);
         var wellFormed = q && q.items.length === 10 && q.items.every(function (x) {

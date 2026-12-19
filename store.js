@@ -17,6 +17,7 @@
       grammar: {},    // 语法 id -> { s: 1 需复习 | 2 已掌握, t }
       wrong: {},      // id -> { n 错误次数, t 最近错误时间 }
       log: {},        // 'YYYY-MM-DD' -> { s 学习张数, c 认识张数, q 测验题数, qc 测验答对 }
+      read: {},       // id -> { best 最好分, last 最近分, pass 是否达到85分, tries 次数, t 时间 }
       custom: [],     // 自建词条
       streak: { last: '', count: 0 },
       createdAt: Date.now()
@@ -28,7 +29,7 @@
     if (p.settings && typeof p.settings === 'object') {
       for (var k in p.settings) { if (Object.prototype.hasOwnProperty.call(p.settings, k)) out.settings[k] = p.settings[k]; }
     }
-    ['cards', 'grammar', 'wrong', 'log'].forEach(function (key) { if (p[key] && typeof p[key] === 'object') out[key] = p[key]; });
+    ['cards', 'grammar', 'wrong', 'log', 'read'].forEach(function (key) { if (p[key] && typeof p[key] === 'object') out[key] = p[key]; });
     if (Array.isArray(p.custom)) out.custom = p.custom;
     if (p.streak && typeof p.streak === 'object') out.streak = { last: p.streak.last || '', count: p.streak.count || 0 };
     if (p.createdAt) out.createdAt = p.createdAt;
@@ -232,6 +233,19 @@
   }
   function reset() { state = defaults(); _words = null; save(); }
 
+  function readScore(id) { return state.read[id] || null; }
+  function setReadScore(id, score) {
+    var r = state.read[id] || { best: 0, last: 0, pass: false, tries: 0, t: 0 };
+    r.last = score;
+    r.tries += 1;
+    if (score > r.best) r.best = score;
+    r.pass = r.best >= 85;
+    r.t = Date.now();
+    state.read[id] = r;
+    save();
+    return r;
+  }
+
   function parseWordList(text) {
     var out = [];
     String(text || '').split('\n').forEach(function (raw) {
@@ -301,6 +315,7 @@
     addWrong: addWrong, removeWrong: removeWrong, clearWrong: clearWrong, wrongList: wrongList,
     isWrong: function (id) { return !!state.wrong[id]; },
     quizResult: quizResult, stats: stats,
+    readScore: readScore, setReadScore: setReadScore,
     exportJSON: exportJSON, importJSON: importJSON, reset: reset,
     parseWordList: parseWordList, importWords: importWords, addCustom: addCustom, removeCustom: removeCustom,
     withSandbox: withSandbox

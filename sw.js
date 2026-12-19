@@ -1,8 +1,8 @@
 /* 离线缓存：安装时预存全部文件，之后优先读缓存 */
-var CACHE = 'n2-study-v1';
+var CACHE = 'n2-study-v4';
 var ASSETS = [
   './', 'index.html', 'app.css',
-  'data-vocab.js', 'data-grammar.js', 'store.js', 'app.js',
+  'data-vocab.js', 'data-grammar.js', 'store.js', 'lame.min.js', 'app.js',
   'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'
 ];

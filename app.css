@@ -258,6 +258,18 @@ b{font-weight:650}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 @keyframes up{from{transform:translate(-50%,100%)}to{transform:translate(-50%,0)}}
 @keyframes fade{from{opacity:0}to{opacity:1}}
+.read-row{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+.read-btn{min-height:42px;padding:0 14px;flex:none;gap:6px;font-size:14px}
+.read-btn.recording{background:var(--bad-soft);color:var(--bad);box-shadow:none}
+.read-btn[disabled]{opacity:.55}
+.read-status{font-size:12px;line-height:1.45;color:var(--text-3);flex:1;min-width:0}
+.read-status b{font-weight:700}
+.read-status b.pass,.read-status.pass{color:var(--ok)}
+.read-status b.fail,.read-status.fail{color:var(--bad)}
+.read-status.rec{color:var(--accent);font-weight:600}
+.read-status.busy{color:var(--text-2)}
+.rec-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);animation:pulse .9s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
 @media (prefers-reduced-motion: reduce){
   .fc-inner,.sheet,.sheet-backdrop{transition:none;animation:none}
 }
