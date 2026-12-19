@@ -1,5 +1,5 @@
 /* 离线缓存：安装时预存全部文件，之后优先读缓存 */
-var CACHE = 'n2-study-v4';
+var CACHE = 'n2-study-v5';
 var ASSETS = [
   './', 'index.html', 'app.css',
   'data-vocab.js', 'data-grammar.js', 'store.js', 'lame.min.js', 'app.js',

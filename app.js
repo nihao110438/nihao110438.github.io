@@ -221,9 +221,69 @@
     for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
     return btoa(s);
   }
-  async function postScore(text, b64) {
+  async function fetchScoreTicket() {
     var ctl = window.AbortController ? new AbortController() : null;
-    var tm = ctl ? setTimeout(function () { ctl.abort(); }, 22000) : null;
+    var tm = ctl ? setTimeout(function () { ctl.abort(); }, 8000) : null;
+    try {
+      var r = await fetch(SCORE_API + '/ticket', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        signal: ctl ? ctl.signal : undefined
+      });
+      var j = null;
+      try { j = await r.json(); } catch (e) {}
+      if (!r.ok || !j || !j.ok || !j.url || !j.appId) throw new Error((j && j.error) || '获取评分许可失败');
+      return j;
+    } finally { if (tm) clearTimeout(tm); }
+  }
+  // 让国内手机直连讯飞，Cloudflare 只签发短期票据；比绕海外中转快得多。
+  function directScore(ticket, text, b64) {
+    return new Promise(function (resolve, reject) {
+      var ws = null, done = false;
+      var timer = setTimeout(function () { finish(reject, new Error('直连评分超时')); }, 12000);
+      function finish(fn, val) {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        try { if (ws && ws.readyState <= 1) ws.close(); } catch (e) {}
+        fn(val);
+      }
+      try { ws = new WebSocket(ticket.url); } catch (e) { finish(reject, new Error('无法直连评分服务')); return; }
+      ws.onopen = function () {
+        try {
+          ws.send(JSON.stringify({
+            header: { app_id: ticket.appId, status: 2 },
+            parameter: { st: {
+              lang: 'jp', core: 'sent', refText: text,
+              result: { encoding: 'utf8', compress: 'raw', format: 'json' },
+              scale: 100, precision: 1, phoneme_output: 1, slack: 0
+            } },
+            payload: { data: { encoding: 'lame', sample_rate: 16000, channels: 1, bit_depth: 16, status: 2, seq: 0, audio: b64 } }
+          }));
+        } catch (e) { finish(reject, new Error('发送音频失败')); }
+      };
+      ws.onmessage = function (ev) {
+        var msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { finish(reject, new Error('评分服务返回格式异常')); return; }
+        var h = msg.header || {};
+        if (h.code !== 0) { finish(reject, new Error('讯飞错误 ' + h.code + '：' + (h.message || '未知'))); return; }
+        if (msg.payload && msg.payload.result && msg.payload.result.text) {
+          try {
+            var raw = atob(msg.payload.result.text);
+            var bytes = Uint8Array.from(raw, function (c) { return c.charCodeAt(0); });
+            var inner = JSON.parse(new TextDecoder().decode(bytes));
+            if (inner.error || inner.errId) { finish(reject, new Error(inner.error || ('评分错误 ' + inner.errId))); return; }
+            var result = inner.result || inner;
+            if (typeof result.overall === 'number') { finish(resolve, { ok: true, score: Math.round(result.overall), duration: result.duration || '' }); return; }
+          } catch (e) { finish(reject, new Error('评分结果解析失败')); return; }
+        }
+        if (h.status === 2) finish(reject, new Error('没有拿到评分结果，请再读一次'));
+      };
+      ws.onerror = function () { finish(reject, new Error('直连评分服务失败')); };
+      ws.onclose = function () { if (!done) finish(reject, new Error('评分服务提前断开')); };
+    });
+  }
+  async function proxyScore(text, b64) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var tm = ctl ? setTimeout(function () { ctl.abort(); }, 35000) : null;
     try {
       var r = await fetch(SCORE_API + '/score', {
         method: 'POST',
@@ -236,6 +296,15 @@
       if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('评分服务错误 ' + r.status));
       return j;
     } finally { if (tm) clearTimeout(tm); }
+  }
+  async function postScore(text, b64) {
+    try {
+      var ticket = await fetchScoreTicket();
+      return await directScore(ticket, text, b64);
+    } catch (e) {
+      // 个别网络可能限制直连：回退到 Cloudflare 中转（已放宽到 28 秒）。
+      return await proxyScore(text, b64);
+    }
   }
   async function scoreRecording(w, mp3) {
     try {
